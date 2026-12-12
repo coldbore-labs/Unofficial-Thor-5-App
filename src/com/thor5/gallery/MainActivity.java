@@ -650,7 +650,7 @@ public class MainActivity extends Activity {
             }
             s.addView(r);
         }
-        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.21. Not affiliated with or endorsed by ATN.", 12, false));
+        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.22. Not affiliated with or endorsed by ATN.", 12, false));
         return sv;
     }
 
@@ -1729,12 +1729,46 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Browse phone: ask where to look. Both choices allow picking several videos at once. */
     void pickLocal() {
+        new AlertDialog.Builder(this)
+                .setTitle("Bring in videos to convert")
+                .setItems(new String[]{"From gallery", "From files"}, (d, which) -> { if (which == 0) pickGallery(); else pickFiles(); })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    void pickFiles() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("video/*");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        startActivityForResult(i, REQ_PICK);
+        try { startActivityForResult(i, REQ_PICK); } catch (Exception e) { setStatus("No file browser found on this phone."); }
+    }
+
+    /** The phone's own gallery when it has one that can hand back several videos, otherwise Android's photo picker. */
+    void pickGallery() {
+        List<Intent> tries = new ArrayList<>();
+        Intent sam = new Intent(Intent.ACTION_GET_CONTENT);
+        sam.setType("video/*");
+        sam.addCategory(Intent.CATEGORY_OPENABLE);
+        sam.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        sam.setPackage("com.sec.android.gallery3d");
+        tries.add(sam);
+        if (Build.VERSION.SDK_INT >= 33) {
+            Intent pp = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            pp.setType("video/*");
+            pp.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(100, MediaStore.getPickImagesMaxLimit()));
+            tries.add(pp);
+        }
+        Intent pick = new Intent(Intent.ACTION_PICK, MediaStore.Video.Media.EXTERNAL_CONTENT_URI);
+        pick.setType("video/*");
+        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        tries.add(pick);
+        for (Intent i : tries) {
+            try { startActivityForResult(i, REQ_PICK); return; } catch (Exception ignored) {}
+        }
+        pickFiles();
     }
 
     @Override
