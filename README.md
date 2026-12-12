@@ -44,7 +44,7 @@ Download the APK from `release/` (or the Releases page), open it on your phone a
 - Should work on other Thor 5 models, and probably other ATN 5-series scopes that use Connect 5, but that is untested. If you try it on another model or firmware, please open an issue saying what worked and what didn't.
 
 ## Why this exists
-The official app's sign-in stopped working for the author in late 2026, which locked them out of their own recordings. They reported it through the Play Store and the chat on ATN's website in early December 2026 and had no response as of December 11. This app was written with the help of Claude, an AI assistant, to get the recordings back.
+The official app's sign-in stopped working for the author in late 2026, which locked them out of their own recordings. The usual fixes did not help: it failed with both an ATN ID and Google sign-in, on Android and on iOS, on mobile data and on several Wi-Fi networks, after reinstalling and updating, and on the beta version. They reported it through the Play Store and the chat on ATN's website in early December 2026 and had no response as of December 11. This app was written with the help of Claude, an AI assistant, to get the recordings back.
 
 ## License
 MIT, see [LICENSE](LICENSE).
