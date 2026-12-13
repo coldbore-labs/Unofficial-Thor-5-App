@@ -24,7 +24,29 @@ class LiveStream implements Runnable {
     interface Listener {
         void onState(String text, boolean playing);
         void onSize(int width, int height);
+        /** Opens a new file to record into (its descriptor stays open until closed). Null if it can't. */
+        default Recording openRecording() { return null; }
+        /** Called on the stream thread when a file is finished. ok is false if nothing usable was saved. */
+        default void recordingClosed(Recording r, boolean ok) {}
     }
+
+    /** A file being recorded: the phone side owns the file, the stream fills it. */
+    static class Recording {
+        final java.io.FileDescriptor fd;
+        final Object tag;
+        final boolean withAudio;
+        final long maxUs;
+        Recorder rec;
+        Recording(java.io.FileDescriptor fd, Object tag, boolean withAudio, long maxUs) {
+            this.fd = fd; this.tag = tag; this.withAudio = withAudio; this.maxUs = maxUs;
+        }
+    }
+
+    /** Set from the screen: true while the user wants to record. The stream thread acts on it at the next key frame. */
+    volatile boolean recordWanted;
+    volatile long recordedUs;
+    Recording recording;
+    int vidW = 1280, vidH = 960;
 
     static final String HOST = "192.168.42.1";
     static final int PORT = 554;
@@ -123,6 +145,7 @@ class LiveStream implements Runnable {
         } catch (Exception e) {
             if (!stop) end = "Live view stopped: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         } finally {
+            closeRecording();
             try { if (out != null && session != null && !sock.isClosed()) send("TEARDOWN", URL, ""); } catch (Exception ignored) {}
             try { if (sock != null) sock.close(); } catch (Exception ignored) {}
             try { if (codec != null) { codec.stop(); codec.release(); } } catch (Exception ignored) {}
@@ -291,6 +314,9 @@ class LiveStream implements Runnable {
                 size = (size << 1) | ((p[idx] >> (7 - b % 8)) & 1);
             }
             if (size <= 0 || data + size > end) return;
+            if (recording != null && recording.rec != null) {
+                try { recording.rec.audio(p, data, size, ts + n * 1024L); } catch (Exception e) { closeRecording(); }
+            }
             int i = aCodec.dequeueInputBuffer(0);
             if (i >= 0) {
                 ByteBuffer buf = aCodec.getInputBuffer(i);
@@ -385,6 +411,7 @@ class LiveStream implements Runnable {
         frame.reset();
         frameHasKey = false;
         if (f.length == 0 || sps == null || pps == null) return;
+        record(f, key, ts);
         if (!started && !key) return; // wait for a full picture to start from
         if (codec == null) {
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", 1280, 960);
@@ -406,6 +433,37 @@ class LiveStream implements Runnable {
         started = true;
     }
 
+    // ---------------------------------------------------------------- recording
+
+    void record(byte[] f, boolean key, long ts) {
+        try {
+            if (!recordWanted) { closeRecording(); return; }
+            if (recording != null && recording.rec != null && key && recording.maxUs > 0
+                    && recording.rec.lengthUs() >= recording.maxUs) closeRecording(); // split into the next file
+            if (recording == null) {
+                if (!key) return; // files start on a full picture
+                recording = listener.openRecording();
+                if (recording == null) { recordWanted = false; return; }
+                boolean a = recording.withAudio && audioOn && aConfig != null;
+                recording.rec = new Recorder(recording.fd, vidW, vidH, sps, pps, a ? aConfig : null, aRate, aChannels);
+            }
+            recording.rec.video(f, key, ts);
+            recordedUs = recording.rec.lengthUs();
+        } catch (Exception e) {
+            closeRecording();
+            recordWanted = false;
+        }
+    }
+
+    void closeRecording() {
+        Recording r = recording;
+        if (r == null) return;
+        recording = null;
+        boolean ok = r.rec != null && r.rec.finish();
+        recordedUs = 0;
+        listener.recordingClosed(r, ok);
+    }
+
     void drain() {
         drainAudio();
         if (codec == null) return;
@@ -419,6 +477,7 @@ class LiveStream implements Runnable {
                 int w = f.getInteger(MediaFormat.KEY_WIDTH), h = f.getInteger(MediaFormat.KEY_HEIGHT);
                 if (f.containsKey("crop-right") && f.containsKey("crop-left")) w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1;
                 if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1;
+                if (w > 0 && h > 0) { vidW = w; vidH = h; }
                 listener.onSize(w, h);
             } else break;
         }

@@ -88,9 +88,14 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     static final String SCOPE_IP = "192.168.42.1";
     static final int GALLERY_PORT = 3450;
-    static final int REQ_PICK = 42, REQ_PERM = 43, REQ_TREE_ORIG = 44, REQ_TREE_CONV = 45;
+    static final int REQ_PICK = 42, REQ_PERM = 43, REQ_TREE_ORIG = 44, REQ_TREE_CONV = 45, REQ_TREE_LIVE = 46;
     TextView tvOrig, tvConv;
-    static final String DEF_ORIG = "Movies/Thor5 Originals", DEF_CONV = "Movies/Thor5";
+    static final String DEF_ORIG = "Movies/Thor5 Originals", DEF_CONV = "Movies/Thor5", DEF_LIVE = "Movies/Thor5 Live";
+    static final int CORE_PORT = 3425;
+    // Port 3425 also takes commands that erase the SD card. Only these two, read from ATN's own app, are ever sent.
+    static final int MSG_CLOCK_SOURCE = 17, MSG_DATE = 83;
+    static final String[] SPLIT_L = {"One file, no limit", "New file every 5 minutes", "New file every 15 minutes", "New file every 30 minutes"};
+    static final int[] SPLIT_MIN = {0, 5, 15, 30};
     /** Older download locations that are also shown as originals. */
     static final String[] LEGACY_ORIG = {"Download/thor5-videos", "Download/Thor5"};
 
@@ -176,7 +181,10 @@ public class MainActivity extends Activity {
     PhoneAdapter phoneAdapter;
     WebView web;
     // Live view
-    Button bLive, bFull, bCast;
+    Button bLive, bFull, bCast, bRec;
+    TextView tvLive, tvClock;
+    volatile boolean recOn;
+    volatile boolean clockBusy;
     FrameLayout liveBox;
     android.view.TextureView liveTex;
     TextView liveMsg;
@@ -579,6 +587,30 @@ public class MainActivity extends Activity {
         s.addView(row(reset));
         lockWhenBusy.add(po); lockWhenBusy.add(pc); lockWhenBusy.add(reset);
 
+        s.addView(label("Scope clock", 16, true));
+        s.addView(label("Sets the scope's date and time from the phone, so recordings get the right date. This also switches the scope's clock source to Wi-Fi, the same thing ATN's app does.", 12, false));
+        tvClock = label(scopeUp ? "Tap Sync to set the scope's clock." : "Connect to the scope's Wi-Fi to sync its clock.", 13, false);
+        s.addView(tvClock);
+        Button sync = mkButton("Sync scope clock now", v -> syncClock(true));
+        s.addView(row(sync));
+        s.addView(toggle("Sync the clock automatically every time the phone connects to the scope", "clockAuto", false));
+
+        s.addView(label("Live stream recording", 16, true));
+        s.addView(label("The Record button on the live stream saves exactly what the scope sends, with no quality loss and little battery use.", 12, false));
+        s.addView(label("Recordings folder", 13, false));
+        tvLive = pathView(liveDir());
+        s.addView(tvLive);
+        Button pl = mkButton("Choose folder…", v -> pickFolder(REQ_TREE_LIVE));
+        s.addView(row(pl));
+        lockWhenBusy.add(pl);
+        s.addView(toggle("Record sound too", "recAudio", true));
+        s.addView(toggle("Start recording as soon as the live stream opens", "recAuto", false));
+        s.addView(label("Long recordings", 13, false));
+        android.widget.RadioGroup split = radios(SPLIT_L, prefs.getInt("recSplit", 0));
+        for (int i = 0; i < split.getChildCount(); i++) ((TextView) split.getChildAt(i)).setTextColor(P.text);
+        split.setOnCheckedChangeListener((g, id) -> { prefs.edit().putInt("recSplit", picked(g)).apply(); haptic(g); });
+        s.addView(split);
+
         s.addView(label("Auto delete", 16, true));
         s.addView(toggle("After a download is safely on the phone, delete that file from the scope's SD card", "delAfter", false));
 
@@ -650,7 +682,7 @@ public class MainActivity extends Activity {
             }
             s.addView(r);
         }
-        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.22. Not affiliated with or endorsed by ATN.", 12, false));
+        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.23. Not affiliated with or endorsed by ATN.", 12, false));
         return sv;
     }
 
@@ -714,6 +746,12 @@ public class MainActivity extends Activity {
         String vol = c < 0 ? "" : id.substring(0, c), path = cleanDir(c < 0 ? id : id.substring(c + 1));
         if (!vol.equals("primary")) { setStatus(3, "Pick a folder on the phone's own storage, not an SD card or cloud drive."); return; }
         if (path == null) { setStatus(3, "Pick a folder inside Movies, DCIM, Pictures or Download."); return; }
+        if (req == REQ_TREE_LIVE) {
+            prefs.edit().putString("liveDir", path).apply();
+            tvLive.setText(path);
+            setStatus(3, "Live recordings will go to " + path + ".");
+            return;
+        }
         boolean orig = req == REQ_TREE_ORIG;
         if (path.equalsIgnoreCase(orig ? convDir() : origDir())) { setStatus(3, "Originals and converted need different folders."); return; }
         prefs.edit().putString(orig ? "origDir" : "convDir", path).apply();
@@ -743,6 +781,7 @@ public class MainActivity extends Activity {
 
     String origDir() { return prefs.getString("origDir", DEF_ORIG); }
     String convDir() { return prefs.getString("convDir", DEF_CONV); }
+    String liveDir() { return prefs.getString("liveDir", DEF_LIVE); }
 
     void loadControls() {
         webErr = false;
@@ -818,8 +857,9 @@ public class MainActivity extends Activity {
 
         bFull = mkButton("Full screen", v -> setFull(!full));
         bCast = mkButton("Smart View", v -> cast());
+        bRec = mkButton("● Record", v -> setRec(!recOn));
         LinearLayout bar = new LinearLayout(this);
-        for (Button b : new Button[]{bCast, bFull}) {
+        for (Button b : new Button[]{bRec, bCast, bFull}) {
             b.setPadding(dp(12), 0, dp(12), 0);
             b.setAlpha(0.88f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
@@ -849,6 +889,8 @@ public class MainActivity extends Activity {
         paint(bLive, on);
         liveBox.setVisibility(on ? View.VISIBLE : View.GONE);
         web.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (on && prefs.getBoolean("recAuto", false)) setRec(true);
+        if (!on) setRec(false);
         if (on) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             liveMsg.setVisibility(View.VISIBLE);
@@ -884,12 +926,154 @@ public class MainActivity extends Activity {
             @Override public void onSize(int w, int h) {
                 ui.post(() -> { if (live == me[0] && w > 0 && h > 0) { liveW = w; liveH = h; fitLive(); } });
             }
+            @Override public LiveStream.Recording openRecording() { return newRecording(); }
+            @Override public void recordingClosed(LiveStream.Recording r, boolean ok) { recordingDone(r, ok); }
         });
+        live.recordWanted = recOn;
         live.start();
     }
 
     void stopStream() {
         if (live != null) { live.stop(); live = null; }
+    }
+
+    // ---------------------------------------------------------------- live recording
+
+    void setRec(boolean on) {
+        recOn = on;
+        if (live != null) live.recordWanted = on;
+        if (bRec == null) return;
+        paint(bRec, on);
+        if (on) { bRec.setText("■ Starting…"); ui.removeCallbacks(recTick); ui.post(recTick); }
+        else { ui.removeCallbacks(recTick); bRec.setText("● Record"); }
+    }
+
+    final Runnable recTick = new Runnable() {
+        @Override public void run() {
+            if (!recOn) return;
+            long us = live != null ? live.recordedUs : 0;
+            long sec = us / 1000000L;
+            bRec.setText(us > 0 ? String.format(Locale.US, "■ Stop  %d:%02d", sec / 60, sec % 60) : "■ Starting…");
+            if (live != null && !live.recordWanted) { setRec(false); return; } // the stream gave up on recording
+            ui.postDelayed(this, 500);
+        }
+    };
+
+    /** Runs on the stream thread when a new file is needed (at the start, and at each split). */
+    LiveStream.Recording newRecording() {
+        try {
+            String name = "Live " + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(new java.util.Date()) + ".mp4";
+            Uri u = insert(name, "video/mp4", liveDir(), true);
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "rw");
+            if (pfd == null) { getContentResolver().delete(u, null, null); throw new IOException("phone storage refused the file"); }
+            int split = SPLIT_MIN[Math.max(0, Math.min(SPLIT_MIN.length - 1, prefs.getInt("recSplit", 0)))];
+            return new LiveStream.Recording(pfd.getFileDescriptor(), new Object[]{u, pfd, name},
+                    prefs.getBoolean("recAudio", true), split * 60L * 1000000L);
+        } catch (Exception e) {
+            String m = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            ui.post(() -> android.widget.Toast.makeText(this, "Couldn't start recording: " + m, android.widget.Toast.LENGTH_LONG).show());
+            return null;
+        }
+    }
+
+    void recordingDone(LiveStream.Recording r, boolean ok) {
+        Object[] t = (Object[]) r.tag;
+        Uri u = (Uri) t[0];
+        try { ((ParcelFileDescriptor) t[1]).close(); } catch (Exception ignored) {}
+        try {
+            if (ok) publish(u); else getContentResolver().delete(u, null, null);
+        } catch (Exception ignored) {}
+        String msg = ok ? "Saved " + t[2] + " to " + liveDir() : "The recording was too short to save.";
+        ui.post(() -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show());
+    }
+
+    // ---------------------------------------------------------------- scope clock
+
+    /** One request on the control port: a JSON list sent raw, read back until the brackets balance. */
+    JSONArray coreRequest(JSONArray req) throws Exception {
+        for (int i = 0; i < req.length(); i++) {
+            int id = req.getJSONObject(i).getInt("msg_id");
+            if (id != MSG_CLOCK_SOURCE && id != MSG_DATE) throw new IllegalArgumentException("blocked message " + id);
+        }
+        Network n = wifi;
+        try (Socket s = (n != null ? n.getSocketFactory().createSocket() : new Socket())) {
+            s.connect(new InetSocketAddress(SCOPE_IP, CORE_PORT), 5000);
+            s.setSoTimeout(6000);
+            OutputStream os = s.getOutputStream();
+            os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            InputStream in = s.getInputStream();
+            ByteArrayOutputStream got = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            while (true) {
+                int r = in.read(buf);
+                if (r < 0) break;
+                got.write(buf, 0, r);
+                String t = got.toString("UTF-8").trim();
+                if (!t.isEmpty() && balanced(t)) break;
+                if (got.size() > 65536) throw new IOException("reply too long");
+            }
+            String t = got.toString("UTF-8").trim();
+            if (t.isEmpty()) throw new IOException("no reply from the scope");
+            return t.startsWith("[") ? new JSONArray(t) : new JSONArray().put(new JSONObject(t));
+        }
+    }
+
+    static boolean balanced(String t) {
+        int c = 0, q = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch == '{') c++; else if (ch == '}') c--; else if (ch == '[') q++; else if (ch == ']') q--;
+        }
+        return c == 0 && q == 0;
+    }
+
+    String coreCall(int id, String setValue) throws Exception {
+        JSONObject o = new JSONObject().put("msg_id", id);
+        if (setValue == null) o.put("param_get", ""); else o.put("param", setValue);
+        JSONArray a = coreRequest(new JSONArray().put(o));
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject r = a.optJSONObject(i);
+            if (r == null || r.optInt("msg_id", -1) != id) continue;
+            if (r.optInt("ret_val", 0) != 0) throw new IOException("the scope said no (code " + r.optInt("ret_val") + ")");
+            return r.optString("param", "");
+        }
+        throw new IOException("the scope didn't answer that request");
+    }
+
+    /** The scope keeps local wall-clock time as seconds since 1970 (no time zone), as ATN's app sends it. */
+    static String scopeTime(String secs) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return f.format(new java.util.Date(Long.parseLong(secs.trim()) * 1000L));
+        } catch (Exception e) { return secs; }
+    }
+
+    void syncClock(boolean byHand) {
+        if (!scopeUp) { if (byHand) clockMsg("Connect to the scope's Wi-Fi first, then tap Sync."); return; }
+        if (clockBusy) return;
+        clockBusy = true;
+        if (byHand) clockMsg("Syncing the scope's clock…");
+        new Thread(() -> {
+            try {
+                String before = "";
+                try { before = coreCall(MSG_DATE, null); } catch (Exception ignored) {}
+                String src = coreCall(MSG_CLOCK_SOURCE, null);
+                if (!"WiFi".equalsIgnoreCase(src.trim())) coreCall(MSG_CLOCK_SOURCE, "WiFi");
+                long now = System.currentTimeMillis();
+                long local = now / 1000L + java.util.TimeZone.getDefault().getOffset(now) / 1000L;
+                coreCall(MSG_DATE, String.valueOf(local));
+                String after = coreCall(MSG_DATE, null);
+                clockMsg("Scope clock set to " + scopeTime(after) + (before.isEmpty() ? "." : " (it said " + scopeTime(before) + ")."));
+            } catch (Exception e) {
+                if (byHand) clockMsg("Couldn't sync the clock: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            } finally { clockBusy = false; }
+        }, "clock-sync").start();
+    }
+
+    void clockMsg(String m) {
+        ui.post(() -> { if (tvClock != null) tvClock.setText(m); setStatus(3, m); });
     }
 
     /** Full screen turns the phone sideways and hides everything except the picture and its two buttons. */
@@ -1145,6 +1329,7 @@ public class MainActivity extends Activity {
                 wifi = n;
                 scopeUp = up;
                 updateConn();
+                if (up && !was && prefs.getBoolean("clockAuto", false)) ui.postDelayed(() -> syncClock(false), 1500);
                 if (up && !was) ui.post(() -> { if (!busy) refresh(); if (tab == 2 && !webOk) { webRetries = 0; loadControls(); } });
             }
             @Override public void onLost(Network n) {
@@ -1774,7 +1959,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if ((req == REQ_TREE_ORIG || req == REQ_TREE_CONV) && res == RESULT_OK && data != null && data.getData() != null) {
+        if ((req == REQ_TREE_ORIG || req == REQ_TREE_CONV || req == REQ_TREE_LIVE) && res == RESULT_OK && data != null && data.getData() != null) {
             folderPicked(req, data.getData());
             return;
         }

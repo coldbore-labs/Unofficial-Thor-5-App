@@ -2,11 +2,11 @@
 
 <img src="icon.png" width="120" alt="App icon">
 
-## [⬇️ Download the app (Android)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.22.apk)
+## [⬇️ Download the app (Android)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.23.apk)
 
-[![Download the app](https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20THE%20APP-Android%20APK-2ea44f?style=for-the-badge)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.22.apk)
+[![Download the app](https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20THE%20APP-Android%20APK-2ea44f?style=for-the-badge)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.23.apk)
 
-**How to install:** on your Android phone, tap the green button above. When the download finishes, tap the file to open it. If the phone asks, allow installing apps from your browser (or Files app), then tap **Install**. Version 1.22.
+**How to install:** on your Android phone, tap the green button above. When the download finishes, tap the file to open it. If the phone asks, allow installing apps from your browser (or Files app), then tap **Install**. Version 1.23.
 
 
 An independent, free Android app for ATN Thor 5 thermal scopes. No ATN account or login needed. Contains no ATN code, logos or artwork. Not affiliated with or endorsed by ATN. Use at your own risk: it can delete files from the scope's SD card when you ask it to.
@@ -18,6 +18,8 @@ An independent, free Android app for ATN Thor 5 thermal scopes. No ATN account o
 - Convert tab: rewrap (no re-encode) or re-encode to H.264/HEVC with fps and bitrate choices; shows source and target specs
 - Optional delete from the scope's SD card after a file is safely saved, or delete selected files (with a confirmation)
 - Live stream button on the Controls tab: watch what the scope sees, full screen in landscape, with a shortcut to Smart View so it can be mirrored to a TV
+- Record the live stream to the phone (no quality loss, optional sound, optional auto-start, can split long recordings into 5, 15 or 30 minute files)
+- Scope clock sync: sets the scope's date and time from the phone, by hand or automatically on connect
 - "Scope controls" tab shows the scope's own settings page (http://192.168.42.1)
 - Settings: originals and converted folders (default Movies/Thor5 Originals and Movies/Thor5), 30 themes, 20 app icons
 
