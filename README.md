@@ -2,6 +2,13 @@
 
 <img src="icon.png" width="120" alt="App icon">
 
+## [⬇️ Download the app (Android)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.22.apk)
+
+[![Download the app](https://img.shields.io/badge/%E2%AC%87%20DOWNLOAD%20THE%20APP-Android%20APK-2ea44f?style=for-the-badge)](https://github.com/coldbore-labs/Unofficial-Thor-5-App/raw/main/release/UT5A-1.22.apk)
+
+**How to install:** on your Android phone, tap the green button above. When the download finishes, tap the file to open it. If the phone asks, allow installing apps from your browser (or Files app), then tap **Install**. Version 1.22.
+
+
 An independent, free Android app for ATN Thor 5 thermal scopes. No ATN account or login needed. Contains no ATN code, logos or artwork. Not affiliated with or endorsed by ATN. Use at your own risk: it can delete files from the scope's SD card when you ask it to.
 
 **Can't log in to ATN Connect 5?** If the official app says "Something isn't right" at sign-in, or won't sign in with your ATN ID or Google, this app still gets your videos and photos off the scope. It talks straight to the scope over its own Wi-Fi and never touches ATN's servers.
@@ -34,7 +41,7 @@ It uses the scope's own plain, unencrypted Wi-Fi commands. They are written up i
 Needs a JDK and the Android SDK (platform 35, build-tools 35.0.0). Run `./build.sh`. No Gradle.
 
 ## Install
-Download the APK from `release/` (or the Releases page), open it on your phone and allow installing from that source.
+Tap the green **Download the app** button at the top of this page on your phone, open the downloaded file and allow installing from that source. The APK also lives in `release/`.
 
 ## Compatibility
 - Tested on one scope: Thor 5 XD LRF 4-40x, firmware 5.3.11.1193 (the factory firmware, never updated), with a Samsung phone.
