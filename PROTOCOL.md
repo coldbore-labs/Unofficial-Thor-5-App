@@ -17,7 +17,7 @@ use the Connect 5 app probably behave the same, but that is untested.
 | 554  | RTSP (live video stream) | no |
 | 3450 | Gallery service (list / delete recordings) | yes |
 | 3451 | Reticles service | no |
-| 3425 | Control service (settings by numbered message) | only messages 17 and 83, see below |
+| 3425 | Control service (settings by numbered message) | only messages 17, 83, and reading 23/24, see below |
 | 53   | DNS | no |
 
 ## Gallery service, TCP 3450
@@ -69,7 +69,7 @@ Controls tab simply shows that page.
 ## Warning: control port 3425
 Port 3425 takes numbered JSON messages. Message 57 only reads the firmware version, but
 **message 7 erases the SD card** and other low numbers reset or overwrite things. Do not
-guess message numbers. This app sends only the two below, and refuses any other number.
+guess message numbers. This app sends only the messages below, and refuses any other number.
 
 Framing: no header. Send a JSON list as plain UTF-8, read until the brackets balance.
 A read is `{"msg_id":N,"param_get":""}`, a write is `{"msg_id":N,"param":"value"}`.
@@ -79,6 +79,9 @@ The reply is a list like `[{"msg_id":N,"param":"value","ret_val":0}]`; `ret_val`
 - Message 17, clock source: `"Manual"` or `"WiFi"`. ATN's app only pushes the time when this is `"WiFi"`, so this app sets it to `"WiFi"` first.
 - Message 83, date and time: local wall-clock time as seconds since 1970 with no time zone,
   that is Unix time plus the phone's UTC offset. Example: `[{"msg_id":83,"param":"1797131940"}]`.
+### Scope Wi-Fi (used by auto-connect, read only)
+- Message 23: the scope's Wi-Fi name. Message 24: its Wi-Fi password. The app only reads these
+  (`param_get`) and never writes them.
 
 ## Be gentle
 The scope froze once during testing when it was probed quickly. Use one connection at a

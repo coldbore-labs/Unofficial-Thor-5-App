@@ -94,6 +94,12 @@ public class MainActivity extends Activity {
     static final int CORE_PORT = 3425;
     // Port 3425 also takes commands that erase the SD card. Only these two, read from ATN's own app, are ever sent.
     static final int MSG_CLOCK_SOURCE = 17, MSG_DATE = 83;
+    // Read-only: the scope's own Wi-Fi name and password, used to reconnect automatically. Never written.
+    static final int MSG_WIFI_SSID = 23, MSG_WIFI_PASS = 24;
+    static final String DEF_SNAP = "Pictures/Thor5 Snapshots";
+    static final String[] ORDER_L = {"Year-Month-Day  (2026-12-31)", "Month-Day-Year  (12-31-2026)", "Day-Month-Year  (31-12-2026)"};
+    static final String[] DIM_L = {"Very dim screen", "Dim screen", "Normal brightness"};
+    static final float[] DIM_V = {0.02f, 0.12f, -1f};
     static final String[] SPLIT_L = {"One file, no limit", "New file every 5 minutes", "New file every 15 minutes", "New file every 30 minutes"};
     static final int[] SPLIT_MIN = {0, 5, 15, 30};
     /** Older download locations that are also shown as originals. */
@@ -181,7 +187,9 @@ public class MainActivity extends Activity {
     PhoneAdapter phoneAdapter;
     WebView web;
     // Live view
-    Button bLive, bFull, bCast, bRec;
+    Button bLive, bFull, bCast, bRec, bSnap, bNight, bNew, cTrim;
+    boolean night;
+    TextView tvNamePreview, tvSaved;
     TextView tvLive, tvClock;
     volatile boolean recOn;
     volatile boolean clockBusy;
@@ -485,8 +493,9 @@ public class MainActivity extends Activity {
         bDelete = mkButton("Delete from scope", v -> confirmDelete());
         bStop = mkButton("Stop", v -> stop());
         bWifi = mkButton("Wi-Fi settings", v -> openWifi());
+        bNew = mkButton("Download new", v -> downloadNew());
         sp.addView(row(bRefresh, bSelAll, bDownload));
-        sp.addView(row(bDelete, bStop, bWifi));
+        sp.addView(row(bNew, bDelete, bStop, bWifi));
         ListView sl = new ListView(this);
         scopeAdapter = new ScopeAdapter();
         sl.setAdapter(scopeAdapter);
@@ -504,8 +513,9 @@ public class MainActivity extends Activity {
         cOther = mkButton("Browse phone…", v -> pickLocal());
         cPlay = mkButton("Play", v -> { for (PhoneFile f : phone) if (f.checked) { play(f.uri); return; } setStatus("Select a video to play."); });
         cStop = mkButton("Stop", v -> stop());
+        cTrim = mkButton("Trim…", v -> trimSelected());
         cp.addView(row(cRefresh, cSelAll, cConvert));
-        cp.addView(row(cOther, cPlay, cStop));
+        cp.addView(row(cOther, cPlay, cTrim, cStop));
         ListView pl = new ListView(this);
         phoneAdapter = new PhoneAdapter();
         pl.setAdapter(phoneAdapter);
@@ -554,6 +564,7 @@ public class MainActivity extends Activity {
         showTab(prefs.getInt("tab", 0));
         updateConn();
         updateButtons();
+        ui.postDelayed(this::startupConnect, 1200);
         askPermission();
         bindWifi();
         refresh();
@@ -610,6 +621,59 @@ public class MainActivity extends Activity {
         for (int i = 0; i < split.getChildCount(); i++) ((TextView) split.getChildAt(i)).setTextColor(P.text);
         split.setOnCheckedChangeListener((g, id) -> { prefs.edit().putInt("recSplit", picked(g)).apply(); haptic(g); });
         s.addView(split);
+
+        s.addView(label("Live stream extras", 13, false));
+        s.addView(toggle("Keep the screen awake while the live stream is open", "liveAwake", true));
+        s.addView(toggle("Start the live stream in red night mode", "nightAuto", false));
+        s.addView(label("Night mode screen", 13, false));
+        android.widget.RadioGroup dim = radios(DIM_L, prefs.getInt("nightDim", 1));
+        for (int i = 0; i < dim.getChildCount(); i++) ((TextView) dim.getChildAt(i)).setTextColor(P.text);
+        dim.setOnCheckedChangeListener((g, id) -> { prefs.edit().putInt("nightDim", picked(g)).apply(); haptic(g); if (night) setNight(true); });
+        s.addView(dim);
+        s.addView(label("Snapshots save to " + DEF_SNAP + ".", 12, false));
+
+        s.addView(label("File names", 16, true));
+        s.addView(label("How downloads, live recordings and snapshots are named. Downloads use the date the scope recorded them, so sync the scope's clock first.", 12, false));
+        Runnable upd = this::updateNamePreview;
+        s.addView(toggle("Name files by date and time (off keeps the scope's own names, like ATNX0009)", "nameOn", true, upd));
+        s.addView(label("Text at the start (optional)", 13, false));
+        EditText pre = edit(prefs.getString("namePre", ""));
+        pre.setHint("for example Thor5 or Ridge");
+        pre.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b2, int d) {}
+            public void onTextChanged(CharSequence c, int a, int b2, int d) {}
+            public void afterTextChanged(android.text.Editable e) { prefs.edit().putString("namePre", e.toString()).apply(); updateNamePreview(); }
+        });
+        s.addView(pre);
+        s.addView(label("Date order", 13, false));
+        android.widget.RadioGroup ord = radios(ORDER_L, prefs.getInt("nameOrder", 0));
+        for (int i = 0; i < ord.getChildCount(); i++) ((TextView) ord.getChildAt(i)).setTextColor(P.text);
+        ord.setOnCheckedChangeListener((g, id) -> { prefs.edit().putInt("nameOrder", picked(g)).apply(); haptic(g); updateNamePreview(); });
+        s.addView(ord);
+        s.addView(toggle("Year", "nameY", true, upd));
+        s.addView(toggle("Month", "nameM", true, upd));
+        s.addView(toggle("Day", "nameD", true, upd));
+        s.addView(toggle("Time", "nameT", true, upd));
+        s.addView(toggle("Seconds", "nameS", false, upd));
+        s.addView(toggle("12-hour clock with AM/PM", "name12", true, upd));
+        s.addView(toggle("Keep the scope's file number at the end (ATNX0009)", "nameNum", true, upd));
+        tvNamePreview = label("", 14, true);
+        s.addView(tvNamePreview);
+        updateNamePreview();
+
+        s.addView(label("Auto-connect", 16, true));
+        s.addView(label("The app remembers the Wi-Fi of the last scope you connected to and can join it by itself when you open the app. Android asks you to allow it the first time.", 12, false));
+        tvSaved = label("", 13, false);
+        s.addView(tvSaved);
+        s.addView(toggle("Connect to the saved scope automatically when the app opens", "acOn", false));
+        s.addView(toggle("Ask me when a new scope's Wi-Fi was saved", "acAsk", true));
+        Button forget = mkButton("Forget saved scope", v -> {
+            prefs.edit().remove("scopeSsid").remove("scopePass").remove("acSsid").remove("acNo").putBoolean("acOn", false).apply();
+            recreate();
+        });
+        Button connNow = mkButton("Connect now", v -> autoConnect(true));
+        s.addView(row(connNow, forget));
+        updateSaved();
 
         s.addView(label("Auto delete", 16, true));
         s.addView(toggle("After a download is safely on the phone, delete that file from the scope's SD card", "delAfter", false));
@@ -682,7 +746,7 @@ public class MainActivity extends Activity {
             }
             s.addView(r);
         }
-        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.23. Not affiliated with or endorsed by ATN.", 12, false));
+        s.addView(label("Unofficial Thor 5 App, compatible with ATN. Version 1.24. Not affiliated with or endorsed by ATN.", 12, false));
         return sv;
     }
 
@@ -709,6 +773,12 @@ public class MainActivity extends Activity {
             prefs.edit().putInt("icon", n).apply();
             setStatus(3, "App icon changed. The home screen can take a few seconds to update.");
         } catch (Exception e) { setStatus(3, "Could not change the icon: " + e.getMessage()); }
+    }
+
+    Switch toggle(String text, String key, boolean def, Runnable after) {
+        Switch sw = toggle(text, key, def);
+        sw.setOnCheckedChangeListener((c, on) -> { prefs.edit().putBoolean(key, on).apply(); haptic(c); after.run(); });
+        return sw;
     }
 
     Switch toggle(String text, String key, boolean def) {
@@ -858,8 +928,19 @@ public class MainActivity extends Activity {
         bFull = mkButton("Full screen", v -> setFull(!full));
         bCast = mkButton("Smart View", v -> cast());
         bRec = mkButton("● Record", v -> setRec(!recOn));
+        bSnap = mkButton("Snapshot", v -> snapshot());
+        bNight = mkButton("Night", v -> setNight(!night));
+        LinearLayout bot = new LinearLayout(this);
+        for (Button b : new Button[]{bRec, bSnap, bNight}) {
+            b.setPadding(dp(12), 0, dp(12), 0);
+            b.setAlpha(0.88f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+            lp.setMargins(dp(4), 0, dp(4), dp(8));
+            bot.addView(b, lp);
+        }
+        liveBox.addView(bot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         LinearLayout bar = new LinearLayout(this);
-        for (Button b : new Button[]{bRec, bCast, bFull}) {
+        for (Button b : new Button[]{bCast, bFull}) {
             b.setPadding(dp(12), 0, dp(12), 0);
             b.setAlpha(0.88f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
@@ -891,8 +972,10 @@ public class MainActivity extends Activity {
         web.setVisibility(on ? View.GONE : View.VISIBLE);
         if (on && prefs.getBoolean("recAuto", false)) setRec(true);
         if (!on) setRec(false);
+        if (on && prefs.getBoolean("nightAuto", false)) setNight(true);
+        if (!on && night) setNight(false);
         if (on) {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (prefs.getBoolean("liveAwake", true)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             liveMsg.setVisibility(View.VISIBLE);
             liveMsg.setText(scopeUp ? "Connecting to the scope's live view…" : "Connect to scope's AP Wi-Fi, then the live view starts.");
             liveBox.post(this::fitLive);
@@ -937,6 +1020,317 @@ public class MainActivity extends Activity {
         if (live != null) { live.stop(); live = null; }
     }
 
+    // ---------------------------------------------------------------- file names
+
+    /** Builds a name from the File names settings. secs is wall-clock time as seconds (read as UTC). */
+    String patternName(long secs, String tag, String ext) {
+        StringBuilder b = new StringBuilder();
+        String pre = prefs.getString("namePre", "").trim().replaceAll("[\\\\/:*?\"<>|]", "");
+        if (!pre.isEmpty()) b.append(pre);
+        java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        c.setTimeInMillis(secs * 1000L);
+        String y = String.format(Locale.US, "%04d", c.get(java.util.Calendar.YEAR));
+        String m = String.format(Locale.US, "%02d", c.get(java.util.Calendar.MONTH) + 1);
+        String d = String.format(Locale.US, "%02d", c.get(java.util.Calendar.DAY_OF_MONTH));
+        boolean py = prefs.getBoolean("nameY", true), pm = prefs.getBoolean("nameM", true), pd = prefs.getBoolean("nameD", true);
+        List<String> parts = new ArrayList<>();
+        int ord = prefs.getInt("nameOrder", 0);
+        String[][] seq = ord == 1 ? new String[][]{{m, pm ? "1" : ""}, {d, pd ? "1" : ""}, {y, py ? "1" : ""}}
+                : ord == 2 ? new String[][]{{d, pd ? "1" : ""}, {m, pm ? "1" : ""}, {y, py ? "1" : ""}}
+                : new String[][]{{y, py ? "1" : ""}, {m, pm ? "1" : ""}, {d, pd ? "1" : ""}};
+        for (String[] q : seq) if (!q[1].isEmpty()) parts.add(q[0]);
+        if (!parts.isEmpty()) b.append(b.length() > 0 ? " " : "").append(TextUtils.join("-", parts));
+        if (prefs.getBoolean("nameT", true)) {
+            int h = c.get(java.util.Calendar.HOUR_OF_DAY), mi = c.get(java.util.Calendar.MINUTE), se = c.get(java.util.Calendar.SECOND);
+            boolean twelve = prefs.getBoolean("name12", true);
+            int hh = twelve ? (h % 12 == 0 ? 12 : h % 12) : h;
+            String t = String.format(Locale.US, twelve ? "%d-%02d" : "%02d-%02d", hh, mi);
+            if (prefs.getBoolean("nameS", false)) t += String.format(Locale.US, "-%02d", se);
+            if (twelve) t += h < 12 ? " AM" : " PM";
+            b.append(b.length() > 0 ? " " : "").append(t);
+        }
+        if (tag != null && !tag.isEmpty()) b.append(b.length() > 0 ? " " : "").append(tag);
+        if (b.length() == 0) b.append(tag == null ? "Thor5" : tag);
+        return b + ext;
+    }
+
+    String downloadName(Item it) {
+        if (!prefs.getBoolean("nameOn", true) || it.timestamp <= 0) return it.name;
+        String num = it.name.replaceAll("\\.[A-Za-z0-9]{1,5}$", "");
+        String ext = it.name.substring(num.length()).toLowerCase(Locale.US);
+        return patternName(it.timestamp, prefs.getBoolean("nameNum", true) ? num : "", ext.isEmpty() ? ".mp4" : ext);
+    }
+
+    /** Live recordings and snapshots: the phone's own clock. */
+    String phoneTimeName(String tag, String ext) {
+        long now = System.currentTimeMillis();
+        if (!prefs.getBoolean("nameOn", true))
+            return tag + " " + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(new Date(now)) + ext;
+        long secs = now / 1000L + java.util.TimeZone.getDefault().getOffset(now) / 1000L;
+        return patternName(secs, tag, ext);
+    }
+
+    void updateNamePreview() {
+        if (tvNamePreview == null) return;
+        Item ex = new Item();
+        ex.name = "ATNX0009.MP4";
+        long now = System.currentTimeMillis();
+        ex.timestamp = now / 1000L + java.util.TimeZone.getDefault().getOffset(now) / 1000L;
+        tvNamePreview.setText("Example: " + downloadName(ex));
+    }
+
+    /** Which scope file was saved under which name, so renamed files still count as "on the phone". */
+    java.util.Map<String, String> dlMap() {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        for (String e : prefs.getStringSet("dlmap", new HashSet<>())) {
+            int a = e.indexOf('|'), b = e.indexOf('|', a + 1);
+            if (a > 0 && b > a) m.put(e.substring(0, b), e.substring(b + 1));
+        }
+        return m;
+    }
+
+    synchronized void remember(Item it, Uri u, String fallback) {
+        String real = fallback;
+        try (Cursor c = getContentResolver().query(u, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) real = c.getString(0);
+        } catch (Exception ignored) {}
+        if (real.equals(it.name)) return;
+        Set<String> set = new HashSet<>(prefs.getStringSet("dlmap", new HashSet<>()));
+        set.removeIf(e -> e.startsWith(it.name + "|" + it.size + "|"));
+        set.add(it.name + "|" + it.size + "|" + real);
+        prefs.edit().putStringSet("dlmap", set).apply();
+    }
+
+    // ---------------------------------------------------------------- download new
+
+    void downloadNew() {
+        if (busy) return;
+        int n = 0;
+        for (Item it : items) { it.checked = it.orig == null; if (it.checked) n++; }
+        scopeAdapter.notifyDataSetChanged();
+        if (n == 0) { setStatus("Everything on the scope is already on the phone."); return; }
+        download();
+    }
+
+    // ---------------------------------------------------------------- snapshot + night mode
+
+    void snapshot() {
+        if (live == null || !liveTex.isAvailable()) { android.widget.Toast.makeText(this, "Start the live stream first.", android.widget.Toast.LENGTH_SHORT).show(); return; }
+        Bitmap bm = liveTex.getBitmap(liveW, liveH);
+        if (bm == null) return;
+        haptic(bSnap);
+        liveBox.animate().alpha(0.3f).setDuration(70).withEndAction(() -> liveBox.animate().alpha(1f).setDuration(140).start()).start();
+        new Thread(() -> {
+            String msg;
+            try {
+                String name = phoneTimeName("Snapshot", ".jpg");
+                Uri u = insert(name, "image/jpeg", DEF_SNAP, false);
+                try (OutputStream o = getContentResolver().openOutputStream(u, "w")) { bm.compress(Bitmap.CompressFormat.JPEG, 95, o); }
+                publish(u);
+                msg = "Saved " + name + " to " + DEF_SNAP;
+            } catch (Exception e) { msg = "Couldn't save the snapshot: " + e.getMessage(); }
+            final String m = msg;
+            ui.post(() -> android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_SHORT).show());
+        }, "snapshot").start();
+    }
+
+    /** Red night mode: the picture turns red and the screen dims, to keep your night vision. */
+    void setNight(boolean on) {
+        night = on;
+        if (liveTex == null) return;
+        if (on) {
+            android.graphics.ColorMatrix cmx = new android.graphics.ColorMatrix(new float[]{
+                    0.30f, 0.59f, 0.11f, 0, 0,
+                    0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0,
+                    0, 0, 0, 1, 0});
+            android.graphics.Paint pt = new android.graphics.Paint();
+            pt.setColorFilter(new android.graphics.ColorMatrixColorFilter(cmx));
+            liveTex.setLayerPaint(pt);
+        } else liveTex.setLayerPaint(null);
+        WindowManager.LayoutParams w = getWindow().getAttributes();
+        w.screenBrightness = on ? DIM_V[Math.max(0, Math.min(DIM_V.length - 1, prefs.getInt("nightDim", 1)))] : -1f;
+        getWindow().setAttributes(w);
+        for (Button b : new Button[]{bRec, bSnap, bNight, bCast, bFull}) {
+            if (b == null) continue;
+            if (on) { b.setBackgroundColor(0xFF1A0000); b.setTextColor(0xFFCC2222); }
+            else paint(b, b == bRec && recOn);
+        }
+        bNight.setText(on ? "Night off" : "Night");
+    }
+
+    // ---------------------------------------------------------------- trim
+
+    void trimSelected() {
+        if (busy) return;
+        PhoneFile sel = null; int n = 0;
+        for (PhoneFile f : phone) if (f.checked) { sel = f; n++; }
+        if (n != 1) { setStatus("Select one video, then tap Trim."); return; }
+        trimDialog(sel);
+    }
+
+    static String clock(long us) { long s = us / 1000000L; return String.format(Locale.US, "%d:%02d", s / 60, s % 60); }
+
+    void trimDialog(PhoneFile f) {
+        long durUs;
+        android.media.MediaMetadataRetriever mr = new android.media.MediaMetadataRetriever();
+        try {
+            mr.setDataSource(this, f.uri);
+            durUs = Long.parseLong(mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)) * 1000L;
+        } catch (Exception e) { try { mr.release(); } catch (Exception ignored) {} setStatus("Can't read " + f.name + "."); return; }
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(18), dp(8), dp(18), 0);
+        ImageView pic = new ImageView(this);
+        pic.setAdjustViewBounds(true);
+        pic.setBackgroundColor(Color.BLACK);
+        v.addView(pic, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)));
+        TextView tS = new TextView(this), tE = new TextView(this), tL = new TextView(this);
+        android.widget.SeekBar sS = new android.widget.SeekBar(this), sE = new android.widget.SeekBar(this);
+        sS.setMax(1000); sE.setMax(1000); sE.setProgress(1000);
+        v.addView(tS); v.addView(sS); v.addView(tE); v.addView(sE); v.addView(tL);
+        TextView note = new TextView(this);
+        note.setText("Drag the bars, the picture shows where each cut lands. Saved with no quality loss to " + convDir() + ". The start snaps to the nearest full picture just before it, so it may begin a second or two early.");
+        note.setTextSize(12);
+        v.addView(note);
+        final java.util.concurrent.atomic.AtomicInteger job = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable labels = () -> {
+            long a = durUs * sS.getProgress() / 1000, b = durUs * sE.getProgress() / 1000;
+            tS.setText("Start  " + clock(a));
+            tE.setText("End  " + clock(b));
+            tL.setText("Length  " + clock(Math.max(0, b - a)) + "  of " + clock(durUs));
+        };
+        java.util.function.LongConsumer frame = t -> {
+            int my = job.incrementAndGet();
+            new Thread(() -> {
+                Bitmap bm = null;
+                synchronized (mr) { try { if (job.get() == my) bm = mr.getFrameAtTime(t, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC); } catch (Exception ignored) {} }
+                final Bitmap fb = bm;
+                if (fb != null) ui.post(() -> { if (job.get() == my) pic.setImageBitmap(fb); });
+            }).start();
+        };
+        android.widget.SeekBar.OnSeekBarChangeListener l = new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar b, int pr, boolean user) {
+                if (user && b == sS && pr >= sE.getProgress()) b.setProgress(Math.max(0, sE.getProgress() - 1));
+                if (user && b == sE && pr <= sS.getProgress()) b.setProgress(Math.min(1000, sS.getProgress() + 1));
+                labels.run();
+            }
+            public void onStartTrackingTouch(android.widget.SeekBar b) {}
+            public void onStopTrackingTouch(android.widget.SeekBar b) { frame.accept(durUs * b.getProgress() / 1000); }
+        };
+        sS.setOnSeekBarChangeListener(l); sE.setOnSeekBarChangeListener(l);
+        labels.run();
+        frame.accept(0);
+        new AlertDialog.Builder(this)
+                .setTitle("Trim " + f.name)
+                .setView(v)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save trimmed copy", (d, w) -> runTrim(f, durUs * sS.getProgress() / 1000, sE.getProgress() >= 1000 ? 0 : durUs * sE.getProgress() / 1000))
+                .setOnDismissListener(d -> { job.incrementAndGet(); new Thread(() -> { synchronized (mr) { try { mr.release(); } catch (Exception ignored) {} } }).start(); })
+                .show();
+    }
+
+    void runTrim(PhoneFile f, long startUs, long endUs) {
+        if (busy) return;
+        setBusy(true);
+        cancel = false;
+        exec.execute(() -> {
+            Uri out = null;
+            try {
+                String b = f.name.replaceAll("\\.[A-Za-z0-9]{1,5}$", "");
+                String name = b + " trimmed " + clock(startUs).replace(':', '-') + ".mp4";
+                out = insert(name, "video/mp4", convDir(), true);
+                final long[] last = {0};
+                Transcoder.Progress pr = new Transcoder.Progress() {
+                    public void on(long pos, long dur) {
+                        long now = System.currentTimeMillis();
+                        if (now - last[0] < 400 || dur <= 0) return;
+                        last[0] = now;
+                        setStatus("Trimming " + f.name + "  " + Math.min(100, pos * 100 / dur) + "%");
+                        setProgress(pos, dur);
+                    }
+                    public boolean cancelled() { return cancel; }
+                };
+                List<String> dropped = new ArrayList<>();
+                try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(out, "rw")) {
+                    Transcoder.rewrap(this, f.uri, pfd.getFileDescriptor(), pr, dropped, startUs, endUs);
+                }
+                publish(out);
+                out = null;
+                setStatus("Saved " + name + " to " + convDir() + ".");
+            } catch (Exception e) {
+                setStatus("Trim failed: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            } finally {
+                if (out != null) try { getContentResolver().delete(out, null, null); } catch (Exception ignored) {}
+                rescanPhone();
+                setBusy(false);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- auto-connect
+
+    /** Reads the connected scope's own Wi-Fi name and password (read-only) and remembers them. */
+    void saveScopeWifi() {
+        if (!scopeUp) return;
+        new Thread(() -> {
+            try {
+                String ssid = coreCall(MSG_WIFI_SSID, null).trim(), pass = coreCall(MSG_WIFI_PASS, null);
+                if (ssid.isEmpty()) return;
+                prefs.edit().putString("scopeSsid", ssid).putString("scopePass", pass).apply();
+                ui.post(this::updateSaved);
+            } catch (Exception ignored) {}
+        }, "save-wifi").start();
+    }
+
+    void updateSaved() {
+        if (tvSaved == null) return;
+        String ss = prefs.getString("scopeSsid", "");
+        tvSaved.setText(ss.isEmpty() ? "No scope saved yet. Connect to one once and it's remembered." : "Saved scope: " + ss);
+    }
+
+    /** At start-up: offer auto-connect for a newly saved scope, or just connect if already allowed. */
+    void startupConnect() {
+        String ss = prefs.getString("scopeSsid", "");
+        if (ss.isEmpty() || isFinishing()) return;
+        boolean approved = ss.equals(prefs.getString("acSsid", ""));
+        if (approved) { if (prefs.getBoolean("acOn", false)) autoConnect(false); return; }
+        if (!prefs.getBoolean("acAsk", true) || ss.equals(prefs.getString("acNo", ""))) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Auto-connect to your scope?")
+                .setMessage("The Wi-Fi of the scope you used last time (" + ss + ") was saved. Connect to it automatically whenever you open the app?\n\nYou can turn this off or forget the scope in Settings.")
+                .setPositiveButton("Yes, auto-connect", (d, w) -> {
+                    prefs.edit().putString("acSsid", ss).putBoolean("acOn", true).apply();
+                    autoConnect(true);
+                    if (panes[3] != null) recreate();
+                })
+                .setNegativeButton("No thanks", (d, w) -> prefs.edit().putString("acNo", ss).apply())
+                .show();
+    }
+
+    ConnectivityManager.NetworkCallback acCb;
+
+    void autoConnect(boolean byHand) {
+        if (scopeUp) { if (byHand) setStatus(3, "Already connected to the scope."); return; }
+        String ss = prefs.getString("scopeSsid", ""), pw = prefs.getString("scopePass", "");
+        if (ss.isEmpty()) { if (byHand) setStatus(3, "No scope saved yet. Connect to one once and it's remembered."); return; }
+        try {
+            android.net.wifi.WifiNetworkSpecifier.Builder sb = new android.net.wifi.WifiNetworkSpecifier.Builder().setSsid(ss);
+            if (pw != null && pw.length() >= 8) sb.setWpa2Passphrase(pw);
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .setNetworkSpecifier(sb.build())
+                    .build();
+            if (acCb != null) try { cm.unregisterNetworkCallback(acCb); } catch (Exception ignored) {}
+            acCb = makeCallback();
+            cm.requestNetwork(req, acCb);
+            setStatus(0, "Connecting to " + ss + "… (turn the scope's Wi-Fi on if it's off)");
+        } catch (Exception e) {
+            if (byHand) setStatus(3, "Couldn't auto-connect: " + e.getMessage());
+        }
+    }
+
     // ---------------------------------------------------------------- live recording
 
     void setRec(boolean on) {
@@ -962,7 +1356,7 @@ public class MainActivity extends Activity {
     /** Runs on the stream thread when a new file is needed (at the start, and at each split). */
     LiveStream.Recording newRecording() {
         try {
-            String name = "Live " + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(new java.util.Date()) + ".mp4";
+            String name = phoneTimeName("Live", ".mp4");
             Uri u = insert(name, "video/mp4", liveDir(), true);
             ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "rw");
             if (pfd == null) { getContentResolver().delete(u, null, null); throw new IOException("phone storage refused the file"); }
@@ -993,7 +1387,10 @@ public class MainActivity extends Activity {
     JSONArray coreRequest(JSONArray req) throws Exception {
         for (int i = 0; i < req.length(); i++) {
             int id = req.getJSONObject(i).getInt("msg_id");
-            if (id != MSG_CLOCK_SOURCE && id != MSG_DATE) throw new IllegalArgumentException("blocked message " + id);
+            JSONObject m = req.getJSONObject(i);
+            boolean readOnly = m.has("param_get") && !m.has("param");
+            boolean ok = id == MSG_CLOCK_SOURCE || id == MSG_DATE || ((id == MSG_WIFI_SSID || id == MSG_WIFI_PASS) && readOnly);
+            if (!ok) throw new IllegalArgumentException("blocked message " + id);
         }
         Network n = wifi;
         try (Socket s = (n != null ? n.getSocketFactory().createSocket() : new Socket())) {
@@ -1126,6 +1523,7 @@ public class MainActivity extends Activity {
         cancel = true;
         pulse(chip, false, 0); pulse(tabs[2], false, 0);
         try { if (netCb != null) cm.unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
+        try { if (acCb != null) cm.unregisterNetworkCallback(acCb); } catch (Exception ignored) {}
         try { cm.bindProcessToNetwork(null); } catch (Exception ignored) {}
         exec.shutdownNow();
     }
@@ -1189,6 +1587,8 @@ public class MainActivity extends Activity {
         en(bRefresh, !busy); en(cRefresh, !busy);
         en(bSelAll, !items.isEmpty()); en(cSelAll, !phone.isEmpty());
         en(bDownload, !busy && scopeUp && !items.isEmpty());
+        en(bNew, !busy && scopeUp && !items.isEmpty());
+        en(cTrim, !busy && !phone.isEmpty());
         en(bDelete, !busy && scopeUp && !items.isEmpty());
         en(bStop, busy); en(cStop, busy);
         en(cConvert, !busy && !phone.isEmpty());
@@ -1316,7 +1716,12 @@ public class MainActivity extends Activity {
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build();
-        netCb = new ConnectivityManager.NetworkCallback() {
+        netCb = makeCallback();
+        cm.requestNetwork(req, netCb);
+    }
+
+    ConnectivityManager.NetworkCallback makeCallback() {
+        return new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network n) {
                 wifi = n;
                 cm.bindProcessToNetwork(n);
@@ -1330,6 +1735,7 @@ public class MainActivity extends Activity {
                 scopeUp = up;
                 updateConn();
                 if (up && !was && prefs.getBoolean("clockAuto", false)) ui.postDelayed(() -> syncClock(false), 1500);
+                if (up && !was) ui.postDelayed(MainActivity.this::saveScopeWifi, 3000);
                 if (up && !was) ui.post(() -> { if (!busy) refresh(); if (tab == 2 && !webOk) { webRetries = 0; loadControls(); } });
             }
             @Override public void onLost(Network n) {
@@ -1341,7 +1747,6 @@ public class MainActivity extends Activity {
                 }
             }
         };
-        cm.requestNetwork(req, netCb);
     }
 
     // ---------------------------------------------------------------- scope protocol
@@ -1427,8 +1832,18 @@ public class MainActivity extends Activity {
     }
 
     void link(List<Item> scope, List<PhoneFile> ph) {
+        java.util.Map<String, String> saved = dlMap();
         for (Item it : scope) {
             it.orig = null; it.convPath = null;
+            String as = saved.get(it.name + "|" + it.size);
+            if (as != null) {
+                String sb = base(as);
+                for (PhoneFile f : ph) {
+                    if (f.converted) { if (it.convPath == null && base(f.name).equals(sb)) it.convPath = f.path(); }
+                    else if (f.name.equals(as) && f.size == it.size && it.orig == null) it.orig = f;
+                }
+                if (it.orig != null) continue;
+            }
             String b = base(it.name);
             for (PhoneFile f : ph) {
                 if (!base(f.name).equals(b)) continue;
@@ -1559,9 +1974,11 @@ public class MainActivity extends Activity {
                         if (cancel) { state(it, "stopped (will resume next time)"); break; }
                         boolean video = isVideo(it.name, it.type);
                         String rel = video ? dir : "Pictures/Thor5";
-                        Uri u = insert(it.name, mimeFor(it.name), rel, video);
+                        String name = downloadName(it);
+                        Uri u = insert(name, mimeFor(it.name), rel, video);
                         copyTo(tmp, u, pre, it.name);
                         publish(u);
+                        remember(it, u, name);
                         tmp.delete();
                         state(it, "✓ saved to " + rel);
                         ok++;

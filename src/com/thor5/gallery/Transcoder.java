@@ -104,6 +104,11 @@ class Transcoder {
 
     /** Copies the existing streams into a fresh MP4. No quality change, about as fast as a file copy. */
     static void rewrap(Context ctx, Uri src, FileDescriptor out, Progress p, List<String> dropped) throws Exception {
+        rewrap(ctx, src, out, p, dropped, 0, 0);
+    }
+
+    /** Same as above, keeping only startUs..endUs (endUs 0 = to the end). Cuts start at the key frame at or before startUs. */
+    static void rewrap(Context ctx, Uri src, FileDescriptor out, Progress p, List<String> dropped, long startUs, long endUs) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaMuxer mux = null;
         boolean started = false;
@@ -138,19 +143,27 @@ class Transcoder {
             started = true;
             ByteBuffer buf = ByteBuffer.allocateDirect(maxIn);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long base = 0;
+            if (startUs > 0) {
+                ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                base = Math.max(0, ex.getSampleTime());
+            }
+            long span = endUs > 0 ? endUs - base : dur - base;
             while (true) {
                 if (p.cancelled()) throw new IOException("stopped");
                 int t = ex.getSampleTrackIndex();
                 if (t < 0) break;
+                long st = ex.getSampleTime();
+                if (endUs > 0 && st > endUs) break;
                 buf.clear();
                 int sz = ex.readSampleData(buf, 0);
                 if (sz < 0) break;
-                if (map[t] >= 0) {
-                    info.set(0, sz, ex.getSampleTime(),
+                if (map[t] >= 0 && st >= base) {
+                    info.set(0, sz, st - base,
                             (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
                     mux.writeSampleData(map[t], buf, info);
                 }
-                p.on(ex.getSampleTime(), dur);
+                p.on(st - base, span);
                 ex.advance();
             }
             mux.stop();
